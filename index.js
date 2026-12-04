@@ -17,13 +17,27 @@ var cors = require('cors');
 var express = require('express');
 var serverPort = process.env.PORT;
 
-var options = {
-  routing: {
-      controllers: path.join(__dirname, './controllers')
+const options = {
+  oasFile: path.join(__dirname, 'api/config-routing.yaml'),
+  middleware: {
+    swagger: {
+      ui: {
+        swaggerOptions: {
+          spec: jsyaml.load(fs.readFileSync(path.join(__dirname, 'api/oas-file.yaml'), 'utf8'))
+        }
+      }
+    }
   },
 };
 
 var app = express();
+const topicViews = process.env.TOPIC_VIEWS_ENABLED === 'true'
+  ? require('./topic-views/composition.cjs').createComposition(process.env)
+  : null;
+if (topicViews) app.use((req, res, next) => {
+  topicViews.then(service => service.handler(req, res))
+    .then(handled => { if (!handled) next(); }).catch(next);
+});
 app.use(fileUpload());
 
 const corsOptions = {
@@ -51,9 +65,18 @@ if (JSON.parse(process.env.KEYCLOAK_ENABLED)) {
   app.use('/config/client-filter-config', checkProtectionClientConfig);
 }
 
-oasTools.initialize(app).then(() => {
-  http.createServer(app).listen(serverPort, () => function () {
+function start(service) {
+oasTools.initialize(app, options).then(() => {
+  const server = http.createServer(app);
+  if (service) require('./topic-views/shutdown.cjs').installShutdown({ server, service, process, logger: console });
+  server.listen(serverPort, () => function () {
     console.log('Your server is listening on port %d (http://localhost:%d)', serverPort, serverPort);
     console.log('Swagger-ui is available on http://localhost:%d/docs', serverPort);
   });
 });
+}
+if (topicViews) topicViews.then(start).catch(() => {
+  console.error('Topic views startup failed');
+  process.exitCode = 1;
+});
+else start();
